@@ -46,10 +46,17 @@ def test_proxy_options():
     ]
 
 
-def test_socks_without_login_works_and_with_login_is_refused():
-    assert Config({"proxy": {"http": "socks5h://10.0.0.1:1080"}}).proxy_server == "socks5://10.0.0.1:1080"
-    with pytest.raises(NotImplementedError):
-        Config({"proxy": {"http": "socks5://u:p@10.0.0.1:1080"}})
+def test_socks_without_login_goes_straight_to_chrome():
+    config = Config({"proxy": {"http": "socks5h://10.0.0.1:1080"}})
+    assert config.proxy_server == "socks5://10.0.0.1:1080"
+    assert not config.use_relay
+
+
+def test_socks_login_and_custom_authorization_use_the_relay():
+    config = Config({"proxy": {"http": "socks5://u:p@10.0.0.1:1080"}})
+    assert config.use_relay and config.upstream.username == "u"
+    config = Config({"proxy": {"https": "http://10.0.0.1:8080", "custom_authorization": "Bearer t"}})
+    assert config.use_relay and config.upstream.authorization == "Bearer t"
 
 
 def test_old_options_are_accepted():

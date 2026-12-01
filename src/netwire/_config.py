@@ -30,6 +30,7 @@ _KNOWN = _NO_LONGER_NEEDED | {
     "disable_capture",
     "request_storage_max_size",
     "enable_har",
+    "relay",
 }
 
 
@@ -51,6 +52,12 @@ class Config:
         self.proxy_server: str | None = None
         self.proxy_bypass: str | None = None
         self.proxy_credentials: tuple[str, str] | None = None
+        # A local relay is used when Chrome cannot do the proxy part alone, or
+        # when asked for, so the proxy can be switched later (driver.proxy).
+        self.use_relay: bool = bool(options.get("relay", False))
+        self.upstream = None
+        self.relay = None
+        self.proxy_settings: dict = dict(proxy or {})
         if proxy:
             self._read_proxy(proxy)
 
@@ -67,21 +74,22 @@ class Config:
         return proxy
 
     def _read_proxy(self, proxy: dict) -> None:
-        if proxy.get("custom_authorization"):
-            raise NotImplementedError(
-                "netwire: proxy custom_authorization is not supported yet; "
-                "Chrome only answers Basic proxy logins on its own."
-            )
+        from ._relay import Upstream
+
         url = proxy.get("https") or proxy.get("http")
+        if proxy.get("no_proxy"):
+            self.proxy_bypass = ";".join(h.strip() for h in proxy["no_proxy"].split(",") if h.strip())
         if not url:
             return
+        if proxy.get("http") and proxy.get("https") and urlsplit(proxy["http"]).netloc != urlsplit(proxy["https"]).netloc:
+            warnings.warn("netwire: different http and https proxies are not supported; using the https one", stacklevel=4)
         parts = urlsplit(url)
-        scheme = parts.scheme or "http"
-        if parts.username and scheme.startswith("socks"):
-            raise NotImplementedError(
-                "netwire: SOCKS proxies with a username and password are not supported yet; "
-                "Chrome cannot log in to SOCKS proxies by itself."
-            )
+        scheme = (parts.scheme or "http").lower()
+        if scheme.startswith("socks") and parts.username or proxy.get("custom_authorization"):
+            self.use_relay = True
+        if self.use_relay:
+            self.upstream = Upstream.from_url(url, proxy.get("custom_authorization"))
+            return
         if scheme == "socks5h":
             scheme = "socks5"  # Chrome resolves names through SOCKS5 proxies already.
         host = parts.hostname or ""
@@ -90,10 +98,13 @@ class Config:
         self.proxy_server = f"{scheme}://{host}" + (f":{parts.port}" if parts.port else "")
         if parts.username:
             self.proxy_credentials = (unquote(parts.username), unquote(parts.password or ""))
-        if (proxy.get("http") and proxy.get("https") and urlsplit(proxy["http"]).netloc != urlsplit(proxy["https"]).netloc):
-            warnings.warn("netwire: different http and https proxies are not supported; using the https one", stacklevel=4)
-        if proxy.get("no_proxy"):
-            self.proxy_bypass = ";".join(h.strip() for h in proxy["no_proxy"].split(",") if h.strip())
+
+    def start_relay(self) -> None:
+        if self.use_relay and self.relay is None:
+            from ._relay import Relay
+
+            self.relay = Relay(self.upstream)
+            self.proxy_server = self.relay.address
 
     def browser_arguments(self) -> list[str]:
         args = []

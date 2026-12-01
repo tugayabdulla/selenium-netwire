@@ -100,11 +100,32 @@ class InspectRequestsMixin:
 
     @property
     def proxy(self) -> dict:
-        raise NotImplementedError("netwire: reading or switching the proxy at run time is not available yet")
+        """The upstream proxy settings, in selenium-wire's format."""
+        return dict(self._netwire.config.proxy_settings)
 
     @proxy.setter
-    def proxy(self, value: dict) -> None:
-        raise NotImplementedError("netwire: switching the proxy at run time is not available yet")
+    def proxy(self, proxy: dict) -> None:
+        """Switch the upstream proxy; ``{}`` connects directly.
+
+        Needs the relay: create the driver with ``netwire_options={"relay": True}``
+        (it is on already for SOCKS logins and custom_authorization).
+        """
+        from ._relay import Upstream
+
+        config = self._netwire.config
+        if config.relay is None:
+            raise RuntimeError(
+                "netwire: switching the proxy needs the relay; create the driver with "
+                "netwire_options={'relay': True}"
+            )
+        url = (proxy or {}).get("https") or (proxy or {}).get("http")
+        upstream = Upstream.from_url(url, proxy.get("custom_authorization")) if url else None
+        config.relay.set_upstream(upstream)
+        config.proxy_settings = dict(proxy or {})
+
+    @proxy.deleter
+    def proxy(self) -> None:
+        self.proxy = {}
 
     def quit(self) -> None:
         backend = getattr(self, "_netwire", None)

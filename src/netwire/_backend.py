@@ -120,6 +120,8 @@ class Backend:
     # ------------------------------------------------------------------ setup
 
     def close(self) -> None:
+        if self.config.relay is not None:
+            self.config.relay.close()
         self.cdp.close()
         self._pool.shutdown(wait=False, cancel_futures=True)
 

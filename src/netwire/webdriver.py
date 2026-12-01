@@ -22,6 +22,7 @@ from ._mixin import InspectRequestsMixin
 
 def _prepare(kwargs: dict, options_class, seleniumwire_options, netwire_options) -> Config:
     config = Config({**(seleniumwire_options or {}), **(netwire_options or {})})
+    config.start_relay()
     options = kwargs.get("options")
     if options is None:
         options = kwargs["options"] = options_class()
@@ -44,6 +45,8 @@ class Chrome(InspectRequestsMixin, _Chrome):
             address = self.capabilities["goog:chromeOptions"]["debuggerAddress"]
             self._netwire = Backend(address, config)
         except Exception:
+            if config.relay is not None:
+                config.relay.close()
             super().quit()
             raise
 
@@ -61,5 +64,7 @@ class Edge(InspectRequestsMixin, _Edge):
             address = self.capabilities["ms:edgeOptions"]["debuggerAddress"]
             self._netwire = Backend(address, config)
         except Exception:
+            if config.relay is not None:
+                config.relay.close()
             super().quit()
             raise
