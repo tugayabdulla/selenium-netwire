@@ -115,6 +115,20 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture(scope="session")
+def ws_server():
+    from websockets.sync.server import serve
+
+    def echo(connection):
+        for message in connection:
+            connection.send(message if isinstance(message, bytes) else "echo " + message)
+
+    srv = serve(echo, "127.0.0.1", 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"ws://127.0.0.1:{srv.socket.getsockname()[1]}"
+    srv.shutdown()
+
+
+@pytest.fixture(scope="session")
 def auth_proxy():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

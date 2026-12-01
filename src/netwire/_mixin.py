@@ -93,7 +93,10 @@ class InspectRequestsMixin:
 
     @property
     def har(self) -> str:
-        raise NotImplementedError("netwire: HAR export is not available yet")
+        """The captured requests as a HAR 1.2 archive (a JSON string)."""
+        from ._har import to_har
+
+        return to_har(self._netwire.storage.all())
 
     @property
     def proxy(self) -> dict:

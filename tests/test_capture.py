@@ -89,3 +89,43 @@ def test_wait_for_request_times_out(driver, server):
     driver.get(server + "/")
     with pytest.raises(TimeoutException):
         driver.wait_for_request("/never", timeout=1)
+
+
+def test_websocket_messages(driver, server, ws_server):
+    driver.get(server + "/ws")
+    driver.execute_script(
+        """
+        const ws = new WebSocket(arguments[0]);
+        ws.onopen = () => { ws.send('hello'); ws.send(new Uint8Array([1, 2, 3])); };
+        let n = 0;
+        ws.onmessage = () => { if (++n === 2) document.title = 'ws done'; };
+        """,
+        ws_server + "/chat",
+    )
+    wait_title(driver, "ws done")
+    request = driver.wait_for_request("/chat")
+    assert request.response.status_code == 101
+    import time
+
+    for _ in range(50):
+        if len(request.ws_messages) >= 4:
+            break
+        time.sleep(0.05)
+    sent = [m.content for m in request.ws_messages if m.from_client]
+    received = [m.content for m in request.ws_messages if not m.from_client]
+    assert sent == ["hello", bytes([1, 2, 3])]
+    assert received == ["echo hello", bytes([1, 2, 3])]
+
+
+def test_har(driver, server):
+    driver.get(server + "/post")
+    wait_title(driver, "posted")
+    driver.wait_for_request("/api/echo")
+    har = json.loads(driver.har)
+    assert har["log"]["version"] == "1.2"
+    entries = {e["request"]["url"]: e for e in har["log"]["entries"]}
+    echo = entries[server + "/api/echo"]
+    assert echo["request"]["method"] == "POST"
+    assert json.loads(echo["request"]["postData"]["text"]) == {"a": 1}
+    assert echo["response"]["status"] == 200
+    assert json.loads(echo["response"]["content"]["text"]) == {"a": 1}

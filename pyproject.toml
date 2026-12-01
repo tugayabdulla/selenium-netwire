@@ -29,7 +29,10 @@ Issues = "https://github.com/tugayabdulla/selenium-netwire/issues"
 packages = ["src/netwire"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "websockets>=13",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
