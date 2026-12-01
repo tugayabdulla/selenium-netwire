@@ -1,0 +1,104 @@
+import json
+
+from conftest import Handler, ProxyHandler, chrome_options, wait_title
+
+
+def test_add_request_header(driver, server):
+    def interceptor(request):
+        request.headers["X-Added"] = "yes"
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/headers")
+    wait_title(driver, "headers done")
+    assert driver.execute_script("return window.seen")["x-added"] == "yes"
+
+
+def test_replace_request_header(driver, server):
+    def interceptor(request):
+        del request.headers["User-Agent"]
+        request.headers["User-Agent"] = "netwire-test"
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/headers")
+    wait_title(driver, "headers done")
+    assert driver.execute_script("return window.seen")["user-agent"] == "netwire-test"
+
+
+def test_change_query_params(driver, server):
+    def interceptor(request):
+        if request.path == "/api/data":
+            params = request.params
+            params["x"] = "changed"
+            request.params = params
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/")
+    wait_title(driver, "data")
+    assert any(r[1] == "/api/data?x=changed&y=2" for r in Handler.received)
+
+
+def test_change_post_body(driver, server):
+    def interceptor(request):
+        if request.method == "POST":
+            data = json.loads(request.body)
+            data["a"] = 2
+            request.body = json.dumps(data).encode()
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/post")
+    assert json.loads(wait_title(driver, "posted").removeprefix("posted ")) == {"a": 2}
+
+
+def test_abort(driver, server):
+    def interceptor(request):
+        if request.path.endswith(".png"):
+            request.abort()
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/image")
+    assert wait_title(driver, "blocked") == "blocked"
+
+
+def test_create_response(driver, server):
+    def interceptor(request):
+        if request.path == "/api/real":
+            request.create_response(200, {"Content-Type": "text/plain", "X-Mock": "1"}, b"mocked")
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/mock")
+    assert wait_title(driver, "200") == "200:1:mocked"
+
+
+def test_response_interceptor(driver, server):
+    def interceptor(request, response):
+        if request.path == "/api/data":
+            response.headers["X-Seen"] = "1"
+            response.body = json.dumps({"value": 7}).encode()
+
+    driver.response_interceptor = interceptor
+    driver.get(server + "/")
+    assert wait_title(driver, "data") == "data 7"
+
+
+def test_unset_interceptor(driver, server):
+    driver.request_interceptor = lambda request: request.abort()
+    del driver.request_interceptor
+    driver.get(server + "/")
+    assert wait_title(driver, "data") == "data 42"
+
+
+def test_proxy_with_username_and_password(server, auth_proxy):
+    from netwire import webdriver
+
+    options = chrome_options()
+    options.add_argument("--proxy-bypass-list=<-loopback>")  # let Chrome proxy 127.0.0.1
+    driver = webdriver.Chrome(
+        options=options,
+        seleniumwire_options={"proxy": {"http": f"http://user:p%40ss@127.0.0.1:{auth_proxy}"}},
+    )
+    try:
+        driver.get(server + "/")
+        assert wait_title(driver, "data") == "data 42"
+        assert server + "/api/data?x=1&y=2" in ProxyHandler.seen
+    finally:
+        driver.quit()

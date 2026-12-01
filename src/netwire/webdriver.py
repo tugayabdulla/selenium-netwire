@@ -1,0 +1,65 @@
+"""Drop-in replacement for ``seleniumwire.webdriver``.
+
+    from netwire import webdriver
+
+    driver = webdriver.Chrome(seleniumwire_options={...})
+
+Everything else in ``selenium.webdriver`` is re-exported unchanged.
+"""
+
+from __future__ import annotations
+
+from selenium.webdriver import *  # noqa: F401,F403
+from selenium.webdriver import Chrome as _Chrome
+from selenium.webdriver import ChromeOptions
+from selenium.webdriver import Edge as _Edge
+from selenium.webdriver import EdgeOptions
+
+from ._backend import Backend
+from ._config import Config
+from ._mixin import InspectRequestsMixin
+
+
+def _prepare(kwargs: dict, options_class, seleniumwire_options, netwire_options) -> Config:
+    config = Config({**(seleniumwire_options or {}), **(netwire_options or {})})
+    options = kwargs.get("options")
+    if options is None:
+        options = kwargs["options"] = options_class()
+    for argument in config.browser_arguments():
+        if argument not in options.arguments:
+            options.add_argument(argument)
+    return config
+
+
+class Chrome(InspectRequestsMixin, _Chrome):
+    """``selenium.webdriver.Chrome`` that captures and can modify network traffic."""
+
+    def __init__(self, *args, seleniumwire_options: dict | None = None, netwire_options: dict | None = None, **kwargs):
+        if args:
+            kwargs.setdefault("options", args[0])
+            args = args[1:]
+        config = _prepare(kwargs, ChromeOptions, seleniumwire_options, netwire_options)
+        super().__init__(*args, **kwargs)
+        try:
+            address = self.capabilities["goog:chromeOptions"]["debuggerAddress"]
+            self._netwire = Backend(address, config)
+        except Exception:
+            super().quit()
+            raise
+
+
+class Edge(InspectRequestsMixin, _Edge):
+    """``selenium.webdriver.Edge`` that captures and can modify network traffic."""
+
+    def __init__(self, *args, seleniumwire_options: dict | None = None, netwire_options: dict | None = None, **kwargs):
+        if args:
+            kwargs.setdefault("options", args[0])
+            args = args[1:]
+        config = _prepare(kwargs, EdgeOptions, seleniumwire_options, netwire_options)
+        super().__init__(*args, **kwargs)
+        try:
+            address = self.capabilities["ms:edgeOptions"]["debuggerAddress"]
+            self._netwire = Backend(address, config)
+        except Exception:
+            super().quit()
+            raise

@@ -1,0 +1,154 @@
+import base64
+import gzip
+import http.server
+import json
+import os
+import socket
+import threading
+import urllib.request
+
+import pytest
+
+PAGES = {
+    "/": b"""<!doctype html><title>home</title>
+<script>
+fetch('/api/data?x=1&y=2').then(r => r.json()).then(d => document.title = 'data ' + d.value);
+</script>""",
+    "/post": b"""<!doctype html><title>post</title>
+<script>
+fetch('/api/echo', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({a: 1})})
+  .then(r => r.text()).then(t => document.title = 'posted ' + t);
+</script>""",
+    "/headers": b"""<!doctype html><title>headers</title>
+<script>
+fetch('/api/headers').then(r => r.json()).then(h => { window.seen = h; document.title = 'headers done'; });
+</script>""",
+    "/mock": b"""<!doctype html><title>mock</title>
+<script>
+fetch('/api/real').then(r => r.status + ':' + r.headers.get('x-mock') + ':' + '').then(s => fetch('/api/real').then(r => r.text()).then(t => document.title = s + t));
+</script>""",
+    "/image": b"""<!doctype html><title>image</title><img src="/pic.png" onerror="document.title='blocked'" onload="document.title='loaded'">""",
+    "/frame": b"""<!doctype html><title>frame</title><iframe src="/api/framed"></iframe>""",
+    "/popup": b"""<!doctype html><title>popup</title><a id="open" href="/api/popup-target" target="_blank">open</a>""",
+    "/ws": b"""<!doctype html><title>ws</title>""",
+}
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    received = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, body, ctype="text/html", status=200, extra=()):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        Handler.received.append((self.command, self.path, dict(self.headers)))
+        path = self.path.split("?")[0]
+        if path in PAGES:
+            self._send(PAGES[path])
+        elif path == "/api/data":
+            self._send(json.dumps({"value": 42}).encode(), "application/json")
+        elif path == "/api/headers":
+            self._send(json.dumps({k.lower(): v for k, v in self.headers.items()}).encode(), "application/json")
+        elif path == "/api/gzip":
+            self._send(gzip.compress(b"compressed hello"), "text/plain", extra=[("Content-Encoding", "gzip")])
+        elif path == "/pic.png":
+            self._send(PNG, "image/png")
+        elif path == "/api/redirect":
+            self._send(b"", status=302, extra=[("Location", "/api/data")])
+        else:
+            self._send(b"real " + path.encode(), "text/plain")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        Handler.received.append((self.command, self.path, dict(self.headers), body))
+        self._send(body, "text/plain")
+
+
+@pytest.fixture(scope="session")
+def server():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+
+
+class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    """A forward proxy for plain http that wants Basic user:pass."""
+
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        want = "Basic " + base64.b64encode(b"user:p@ss").decode()
+        if self.headers.get("Proxy-Authorization") != want:
+            self.send_response(407)
+            self.send_header("Proxy-Authenticate", 'Basic realm="test"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        ProxyHandler.seen.append(self.path)
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in ("proxy-authorization", "proxy-connection", "host")}
+        with urllib.request.urlopen(urllib.request.Request(self.path, headers=headers)) as upstream:
+            body = upstream.read()
+            self.send_response(upstream.status)
+            self.send_header("Content-Type", upstream.headers.get("Content-Type", "text/plain"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+@pytest.fixture(scope="session")
+def auth_proxy():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_port
+    srv.shutdown()
+
+
+def chrome_options():
+    from selenium.webdriver import ChromeOptions
+
+    options = ChromeOptions()
+    options.add_argument("--headless=new")
+    if os.environ.get("CHROME_BINARY"):
+        options.binary_location = os.environ["CHROME_BINARY"]
+    if os.environ.get("NETWIRE_NO_SANDBOX"):
+        options.add_argument("--no-sandbox")
+    return options
+
+
+@pytest.fixture
+def driver():
+    from netwire import webdriver
+
+    d = webdriver.Chrome(options=chrome_options())
+    yield d
+    d.quit()
+
+
+def wait_title(driver, prefix, timeout=10):
+    import time
+
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if driver.title.startswith(prefix):
+            return driver.title
+        time.sleep(0.05)
+    raise AssertionError(f"title never started with {prefix!r}; it is {driver.title!r}")

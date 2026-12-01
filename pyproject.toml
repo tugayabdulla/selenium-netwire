@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "selenium-netwire"
+version = "0.1.0.dev0"
+description = "Capture and modify the browser's network traffic in Selenium. A maintained, drop-in successor to selenium-wire, built on the browser's DevTools protocol instead of a proxy."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Tugay Abdullazade" }]
+keywords = ["selenium", "selenium-wire", "network", "intercept", "proxy", "scraping", "cdp", "devtools"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: Pytest",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Internet :: WWW/HTTP :: Browsers",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = ["selenium>=4.20", "websocket-client>=1.6"]
+
+[project.urls]
+Homepage = "https://github.com/tugayabdulla/selenium-netwire"
+Issues = "https://github.com/tugayabdulla/selenium-netwire/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/netwire"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
