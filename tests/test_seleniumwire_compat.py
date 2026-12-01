@@ -53,20 +53,14 @@ def create_driver(sw_options=None, netwire_options=None, options=None):
 
 
 @pytest.fixture
-def httpbin(httpbin_secure):
-    return httpbin_secure.url
+def httpbin(threaded_httpbin_secure):
+    return threaded_httpbin_secure
 
 
-@pytest.fixture(scope="module")
-def plain_httpbin():
+@pytest.fixture
+def plain_httpbin(threaded_httpbin_plain):
     """A second httpbin, over plain http."""
-    import httpbin as httpbin_app
-    from pytest_httpbin import serve
-
-    server = serve.Server(application=httpbin_app.app)
-    server.start()
-    yield server.url
-    server.stop()
+    return threaded_httpbin_plain
 
 
 @pytest.fixture

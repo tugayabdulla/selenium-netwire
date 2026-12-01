@@ -177,6 +177,7 @@ class Relay:
         self._stop = threading.Event()
         self._generation = threading.Event()  # set to drop connections made through an old upstream
         self._lock = threading.Lock()
+        self._open: set[socket.socket] = set()  # sockets of connections through the current upstream
         threading.Thread(target=self._accept, name="netwire-relay", daemon=True).start()
 
     @property
@@ -189,11 +190,19 @@ class Relay:
         with self._lock:
             self.upstream = upstream
             old, self._generation = self._generation, threading.Event()
+            sockets, self._open = self._open, set()
         old.set()
+        # Close them now: the browser would otherwise reuse a kept-alive
+        # connection, still going through the old upstream, for the next page.
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def close(self) -> None:
         self._stop.set()
-        self._generation.set()
+        self.set_upstream(None)
         try:
             self._server.close()
         except OSError:
@@ -245,7 +254,18 @@ class Relay:
             except OSError:
                 pass
             return
-        _splice(client, remote, _AnyEvent(self._stop, generation))
+        with self._lock:
+            if generation is not self._generation:  # switched while connecting
+                for sock in (client, remote):
+                    sock.close()
+                return
+            self._open.update((client, remote))
+        try:
+            _splice(client, remote, _AnyEvent(self._stop, generation))
+        finally:
+            with self._lock:
+                self._open.discard(client)
+                self._open.discard(remote)
 
 
 class _AnyEvent:

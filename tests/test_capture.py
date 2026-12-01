@@ -129,3 +129,14 @@ def test_har(driver, server):
     assert json.loads(echo["request"]["postData"]["text"]) == {"a": 1}
     assert echo["response"]["status"] == 200
     assert json.loads(echo["response"]["content"]["text"]) == {"a": 1}
+
+
+def test_wait_for_request_returns_the_newest(driver, server):
+    """Loading the same URL twice must give the second response, even if the
+    first one finished long ago and the second is still loading."""
+    driver.get(server + "/api/data?n=1")
+    first = driver.wait_for_request(r"/api/data\?n=1")
+    driver.get(server + "/api/data?n=1")
+    second = driver.wait_for_request(r"/api/data\?n=1")
+    assert second is not first
+    assert driver.requests.index(second) > driver.requests.index(first)

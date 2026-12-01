@@ -45,7 +45,7 @@ class InspectRequestsMixin:
         """Wait until a request whose URL matches ``pat`` (a regex or substring)
         has its response, and return it."""
         pattern = re.compile(pat)
-        found = self._netwire.storage.wait_for(lambda r: bool(pattern.search(r.url)) and _complete(r), timeout)
+        found = self._netwire.storage.wait_for_latest(lambda r: bool(pattern.search(r.url)), _complete, timeout)
         if found is None:
             raise TimeoutException(f"Timed out after {timeout}s waiting for request matching {pat}")
         return found

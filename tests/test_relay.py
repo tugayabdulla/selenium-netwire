@@ -61,7 +61,32 @@ class SocksWithLogin(_Server):
         self.seen.append(f"{host}:{port}")
         remote = socket.create_connection((host, port))
         client.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
-        _splice(client, remote, threading.Event())
+        _marking_splice(client, remote)
+
+
+def _marking_splice(client, remote):
+    """Relay both ways, stamping each plain-http response with X-Via: socks so
+    a test can tell which route a response took, even over a reused connection."""
+    import select
+
+    try:
+        while True:
+            readable, _, _ = select.select([client, remote], [], [], 5)
+            if not readable:
+                continue
+            for src in readable:
+                data = src.recv(65536)
+                if not data:
+                    return
+                if src is remote:
+                    data = data.replace(b"HTTP/1.0 200 OK\r\n", b"HTTP/1.0 200 OK\r\nX-Via: socks\r\n")
+                    data = data.replace(b"HTTP/1.1 200 OK\r\n", b"HTTP/1.1 200 OK\r\nX-Via: socks\r\n")
+                (remote if src is client else client).sendall(data)
+    except OSError:
+        return
+    finally:
+        client.close()
+        remote.close()
 
 
 class ConnectWithBearer(_Server):
@@ -165,3 +190,21 @@ def test_switch_proxy_at_run_time(server, socks_proxy, bearer_proxy):
 def test_switching_without_relay_explains_how(driver):
     with pytest.raises(RuntimeError, match="relay"):
         driver.proxy = {"https": "http://127.0.0.1:1"}
+
+
+def test_switching_applies_to_the_very_next_request(server, socks_proxy):
+    """After a switch, the next request to the same site, sent straight away,
+    takes the new route. (The relay also closes connections made through the
+    old upstream when switching, in case the browser would reuse one.)"""
+    driver = _driver(netwire_options={"relay": True})
+    try:
+        driver.proxy = {"https": f"socks5://suser:spass@127.0.0.1:{socks_proxy.port}"}
+        driver.get(server + "/")
+        wait_title(driver, "data")
+        assert driver.wait_for_request(r"/api/data").response.headers["X-Via"] == "socks"
+        del driver.proxy
+        # Same origin, straight away: a reused connection would still go via SOCKS.
+        driver.execute_script("return fetch('/api/data?after-switch').then(r => r.text())")
+        assert driver.wait_for_request("after-switch").response.headers["X-Via"] is None
+    finally:
+        driver.quit()

@@ -79,6 +79,10 @@ driver.scopes = [".*example.com/api/.*"]   # only capture these
 driver.har                                 # HAR 1.2 archive as JSON
 ```
 
+`wait_for_request` returns the newest request matching the pattern, once its
+response has fully arrived, so loading the same URL twice gives you the second
+response.
+
 Response bodies are already decompressed. `netwire.utils.decode()` is there
 for code written for selenium-wire and returns the body unchanged.
 

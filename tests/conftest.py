@@ -166,3 +166,38 @@ def wait_title(driver, prefix, timeout=10):
             return driver.title
         time.sleep(0.05)
     raise AssertionError(f"title never started with {prefix!r}; it is {driver.title!r}")
+
+
+def _threaded_httpbin(secure: bool):
+    """pytest-httpbin's server answers one connection at a time, so a browser's
+    kept-alive connections stall the next request until they time out."""
+    from socketserver import ThreadingMixIn
+    from wsgiref.simple_server import WSGIServer
+
+    import httpbin as httpbin_app
+    from pytest_httpbin import serve
+
+    base = serve.SecureWSGIServer if secure else WSGIServer
+
+    class ThreadedServer(ThreadingMixIn, base):
+        daemon_threads = True
+
+    server = serve.Server(application=httpbin_app.app, server_class=ThreadedServer)
+    if secure:
+        server.protocol = "https"
+    server.start()
+    return server
+
+
+@pytest.fixture(scope="session")
+def threaded_httpbin_secure():
+    server = _threaded_httpbin(secure=True)
+    yield server.url
+    server.stop()
+
+
+@pytest.fixture(scope="session")
+def threaded_httpbin_plain():
+    server = _threaded_httpbin(secure=False)
+    yield server.url
+    server.stop()

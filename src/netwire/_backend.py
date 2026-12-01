@@ -90,6 +90,22 @@ class Storage:
         with self._cond:
             self._requests.clear()
 
+    def wait_for_latest(
+        self, matches: Callable[[Request], bool], complete: Callable[[Request], bool], timeout: float
+    ) -> Request | None:
+        """Wait for the newest request that ``matches`` to be ``complete``.
+
+        An older matching request is never returned while a newer one is still
+        loading: loading the same URL twice must give the second response.
+        """
+
+        def ready():
+            latest = next((r for r in reversed(self._requests) if matches(r)), None)
+            return latest if latest is not None and complete(latest) else None
+
+        with self._cond:
+            return self._cond.wait_for(ready, timeout=timeout) or None
+
     def wait_for(self, predicate: Callable[[Request], bool], timeout: float) -> Request | None:
         with self._cond:
             found = self._cond.wait_for(
