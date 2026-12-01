@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import threading
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -125,8 +126,11 @@ class Backend:
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="netwire")
         self._sessions: dict[str, str] = {}  # session id -> target type
         self._sessions_lock = threading.Lock()
-        # In-flight captured requests, by (session, Network requestId).
+        # In-flight captured requests, by (session, Network requestId), and
+        # when their response arrived (monotonic seconds) once it has.
         self._inflight: dict[tuple[str, str], Request] = {}
+        self._responded_at: dict[tuple[str, str], float] = {}
+        self._started_at: dict[tuple[str, str], float] = {}
         self._counter = 0
         self._counter_lock = threading.Lock()
 
@@ -134,6 +138,7 @@ class Backend:
             ws_url = json.load(reply)["webSocketDebuggerUrl"]
         self.cdp = CDPConnection(ws_url)
         self.cdp.add_listener(self._on_event)
+        threading.Thread(target=self._sweep, name="netwire-sweep", daemon=True).start()
         self.cdp.send("Target.setDiscoverTargets", {"discover": True})
         self.cdp.send(
             "Target.setAutoAttach",
@@ -247,7 +252,7 @@ class Backend:
         key = (session_id, params.get("requestId", ""))
         if method == "Network.requestWillBeSent":
             if params.get("redirectResponse") and key in self._inflight:
-                previous = self._inflight.pop(key)
+                previous = self._forget(key)
                 previous.response = self._response_from(params["redirectResponse"])
                 self.storage.changed()
             req = params["request"]
@@ -267,6 +272,7 @@ class Backend:
                 id=self._new_id(),
             )
             self._inflight[key] = request
+            self._started_at[key] = time.monotonic()
             self.storage.add(request)
             if req.get("hasPostData") and not body:
                 self._pool.submit(self._load_post_data, request, key)
@@ -281,6 +287,7 @@ class Backend:
             request = self._inflight.get(key)
             if request is not None:
                 request.response = self._response_from(params["response"])
+                self._responded_at[key] = time.monotonic()
                 details = params["response"].get("securityDetails")
                 if details:
                     request.cert = details
@@ -289,16 +296,20 @@ class Backend:
             if request is not None and request.response is not None and params.get("headers"):
                 request.response.headers = type(request.response.headers)(_headers_from_cdp(params["headers"]))
         elif method == "Network.loadingFinished":
-            request = self._inflight.pop(key, None)
+            request = self._forget(key)
             if request is not None:
                 if request.response is not None:
                     self._pool.submit(self._load_body, request, key)
                 else:
                     self.storage.changed()
         elif method == "Network.loadingFailed":
-            request = self._inflight.pop(key, None)
+            request = self._forget(key)
             if request is not None:
-                request.error = params.get("errorText") or "failed"
+                reason = params.get("blockedReason") or (params.get("corsErrorStatus") or {}).get("corsError")
+                if params.get("canceled"):
+                    reason = reason or "canceled"
+                text = params.get("errorText") or ""
+                request.error = f"{text} ({reason})" if text and reason else text or reason or "failed"
                 self.storage.changed()
         elif method == "Network.webSocketCreated":
             if self._wanted("GET", params["url"]):
@@ -330,7 +341,37 @@ class Backend:
                     )
                 )
         elif method == "Network.webSocketClosed":
-            self._inflight.pop(key, None)
+            self._forget(key)
+
+    def _forget(self, key: tuple[str, str]) -> Request | None:
+        self._responded_at.pop(key, None)
+        self._started_at.pop(key, None)
+        return self._inflight.pop(key, None)
+
+    # Chrome does not always report that a request finished: it never does for
+    # /favicon.ico, for one. Without this those requests would stay in flight
+    # for ever, and wait_for_request() on them would never return.
+    _FINISH_AFTER = 3.0  # seconds after its response
+    # Chrome also cancels a page's /favicon.ico request when the next page
+    # loads without reporting it, so requests with no response at all are
+    # dropped after two minutes.
+    _GIVE_UP_AFTER = 120.0  # seconds without any response
+
+    def _sweep(self) -> None:
+        while not self.cdp.closed:
+            time.sleep(1.0)
+            now = time.monotonic()
+            for key, request in list(self._inflight.items()):
+                if request.url.startswith(("ws:", "wss:")):
+                    continue  # websockets stay open on purpose
+                responded = self._responded_at.get(key)
+                if responded is not None and now - responded > self._FINISH_AFTER:
+                    if self._forget(key) is not None:
+                        self._pool.submit(self._load_body, request, key)
+                elif responded is None and now - self._started_at.get(key, now) > self._GIVE_UP_AFTER:
+                    if self._forget(key) is not None:
+                        request.error = "no response"
+                        self.storage.changed()
 
     def _response_from(self, resp: dict) -> Response:
         return Response(

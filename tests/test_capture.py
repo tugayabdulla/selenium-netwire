@@ -140,3 +140,23 @@ def test_wait_for_request_returns_the_newest(driver, server):
     second = driver.wait_for_request(r"/api/data\?n=1")
     assert second is not first
     assert driver.requests.index(second) > driver.requests.index(first)
+
+
+def test_favicon_does_not_stay_in_flight(driver, server):
+    """Chrome never reports that /favicon.ico finished loading. Requests that
+    got a response must not stay in flight because of that."""
+    import time
+
+    for n in range(3):
+        driver.get(f"{server}/?page={n}")
+        driver.wait_for_request(f"/\\?page={n}$")
+    favicon = driver.wait_for_request("/favicon.ico", timeout=10)
+    assert favicon.response is not None
+    def answered_but_in_flight():
+        return [r for r in driver._netwire._inflight.values() if r.response is not None]
+
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and answered_but_in_flight():
+        time.sleep(0.2)
+    assert not answered_but_in_flight()
+    assert favicon._body_loaded
