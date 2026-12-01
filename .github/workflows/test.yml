@@ -36,3 +36,5 @@ jobs:
       - run: uv run pytest -v
         env:
           CHROME_BINARY: ${{ steps.chrome.outputs.chrome-path }}
+          # Ubuntu 24.04 runners block the user namespaces Chrome's sandbox needs.
+          NETWIRE_NO_SANDBOX: "1"
