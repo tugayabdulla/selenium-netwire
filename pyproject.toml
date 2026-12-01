@@ -31,6 +31,7 @@ packages = ["src/netwire"]
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-httpbin>=2.1",
     "websockets>=13",
 ]
 

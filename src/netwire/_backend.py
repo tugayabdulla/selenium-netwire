@@ -49,6 +49,20 @@ def _headers_to_cdp(headers) -> list[dict]:
     return [{"name": k, "value": v} for k, v in headers.items()]
 
 
+def _request_headers_to_cdp(headers) -> list[dict]:
+    """Chrome keeps only the last of several request headers with one name,
+    so they are sent joined with commas, which HTTP treats as the same.
+    Content-Length is left to Chrome."""
+    merged: dict[str, tuple[str, list[str]]] = {}
+    for name, value in headers.items():
+        # Chrome sets Content-Length from the body it sends; a request that
+        # carries one of its own never completes.
+        if name.lower() == "content-length":
+            continue
+        merged.setdefault(name.lower(), (name, []))[1].append(value)
+    return [{"name": name, "value": ",".join(values)} for name, values in merged.values()]
+
+
 class Storage:
     """Captured requests, in order, with an optional cap on how many to keep."""
 
@@ -410,7 +424,7 @@ class Backend:
         if request.url != before[1]:
             changes["url"] = request.url
         if request.headers.items() != before[2]:
-            changes["headers"] = _headers_to_cdp(request.headers)
+            changes["headers"] = _request_headers_to_cdp(request.headers)
         if request.body != before[3]:
             changes["postData"] = base64.b64encode(request.body).decode()
         self.cdp.send("Fetch.continueRequest", changes, session_id, wait=False)

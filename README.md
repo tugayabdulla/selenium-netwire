@@ -107,7 +107,10 @@ del driver.request_interceptor   # stop intercepting
 
 Headers behave like selenium-wire's: names are case-insensitive, setting a
 header adds it, so delete it first to replace it, and a missing header reads
-as `None`.
+as `None`. Two things Chrome decides for itself: several request headers with
+the same name are sent as one, joined with commas, and `Content-Length` is
+always computed from the body you set. Chrome also drops a `Referer` that is
+not a URL.
 
 ## Proxies
 
@@ -156,6 +159,13 @@ Through the relay, HTTP proxies are used with `CONNECT` for every site,
 | Firefox | not yet |
 | Remote WebDriver and Selenium Grid | not yet |
 | selenium-wire's undetected-chromedriver integration | not yet |
+
+## Tests
+
+Besides its own tests, netwire runs selenium-wire's end-to-end tests
+(`tests/test_seleniumwire_compat.py`, adapted from selenium-wire under its MIT
+license) against a local httpbin over HTTPS, with real HTTP and SOCKS proxies.
+The file lists every difference and why.
 
 ## Development
 
