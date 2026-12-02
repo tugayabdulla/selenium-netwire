@@ -490,11 +490,13 @@ def test_clear_proxy_on_the_fly(httpbin, httpproxy):
         assert host_of(httpbin) in httpproxy.seen
 
         driver.proxy = {}
-        seen = len(httpproxy.seen)
+        # Only httpbin's traffic counts: the browser's own background traffic
+        # (update checks) can reach the proxy around the switch.
+        seen = httpproxy.seen.count(host_of(httpbin))
         driver.get(f"{httpbin}/html?direct")
 
         assert "Moby-Dick" in driver.page_source
-        assert len(httpproxy.seen) == seen
+        assert httpproxy.seen.count(host_of(httpbin)) == seen
 
 
 def test_har_encoded_brotli_response(httpbin):
