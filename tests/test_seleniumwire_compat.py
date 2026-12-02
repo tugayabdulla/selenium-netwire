@@ -33,7 +33,7 @@ import pytest
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 
-from conftest import chrome_options
+from conftest import BROWSER, browser_options, make_driver
 from netwire import webdriver
 from proxies import HttpProxy, SocksProxy
 
@@ -43,13 +43,12 @@ def _pages(driver):
 
 
 def create_driver(sw_options=None, netwire_options=None, options=None):
-    options = options or chrome_options()
+    options = options or browser_options()
     options.accept_insecure_certs = True  # httpbin's test certificate
     proxy = (sw_options or {}).get("proxy") or os.environ.get("HTTPS_PROXY")
-    if proxy and not (sw_options or {}).get("proxy", {}).get("no_proxy"):
-        # Chrome never proxies 127.0.0.1 unless told to.
-        options.add_argument("--proxy-bypass-list=<-loopback>")
-    return webdriver.Chrome(options=options, seleniumwire_options=sw_options, netwire_options=netwire_options)
+    # Browsers never proxy 127.0.0.1 unless told to.
+    proxy_localhost = bool(proxy) and not (sw_options or {}).get("proxy", {}).get("no_proxy")
+    return make_driver(options, proxy_localhost, seleniumwire_options=sw_options, netwire_options=netwire_options)
 
 
 @pytest.fixture
@@ -172,6 +171,7 @@ def test_add_duplicate_request_header(driver, httpbin):
     assert data["headers"]["Referer"] == "https://some.example/,https://another.example/"
 
 
+@pytest.mark.chrome_only("a download makes Firefox's driver.get() wait until it times out, with or without netwire")
 def test_add_response_header(driver, httpbin):
     def interceptor(req, res):
         # Makes the browser download the page instead of rendering it.
@@ -183,6 +183,7 @@ def test_add_response_header(driver, httpbin):
     assert "Herman Melville" not in driver.page_source
 
 
+@pytest.mark.chrome_only("Firefox cannot read a response body in a response interceptor")
 def test_interceptor_does_not_modify_body(driver, httpbin):
     size = 0
 
@@ -224,10 +225,11 @@ function sendJson() {{
 }}
 </script></html>"""
     )
-    options = chrome_options()
-    # The form is a file:// page posting to httpbin; CORS would block it.
-    options.add_argument("--disable-web-security")
-    options.add_argument(f"--user-data-dir={tmp_path / 'profile'}")
+    options = browser_options()
+    if BROWSER == "chrome":
+        # The form is a file:// page posting to httpbin; CORS would block it.
+        options.add_argument("--disable-web-security")
+        options.add_argument(f"--user-data-dir={tmp_path / 'profile'}")
 
     def interceptor(req):
         if req.method == "POST" and req.headers["Content-Type"] == "application/json":
@@ -447,7 +449,8 @@ def test_in_memory_storage(httpbin):
             for e in json.loads(driver.har)["log"]["entries"]
             if not e["request"]["url"].endswith("favicon.ico")
         ] == [f"{httpbin}/html", f"{httpbin}/anything"]
-        assert _pages(driver)[-1].cert
+        if BROWSER == "chrome":  # Firefox's WebDriver BiDi does not report certificates
+            assert _pages(driver)[-1].cert
 
 
 def test_request_storage_max_size(httpbin):
@@ -475,7 +478,8 @@ def test_switch_proxy_on_the_fly(httpbin, httpproxy):
             assert "Moby-Dick" in driver.page_source
             assert host_of(httpbin) in authproxy.seen
 
-        assert _pages(driver)[-1].cert
+        if BROWSER == "chrome":  # Firefox's WebDriver BiDi does not report certificates
+            assert _pages(driver)[-1].cert
 
 
 def test_clear_proxy_on_the_fly(httpbin, httpproxy):

@@ -1,4 +1,5 @@
 import json
+import pytest
 
 from conftest import wait_title
 
@@ -91,6 +92,7 @@ def test_wait_for_request_times_out(driver, server):
         driver.wait_for_request("/never", timeout=1)
 
 
+@pytest.mark.chrome_only("Firefox does not report websocket messages over WebDriver BiDi")
 def test_websocket_messages(driver, server, ws_server):
     driver.get(server + "/ws")
     driver.execute_script(
@@ -151,7 +153,7 @@ def test_favicon_does_not_stay_in_flight(driver, server):
         driver.get(f"{server}/?page={n}")
         driver.wait_for_request(f"/\\?page={n}$")
     favicon = driver.wait_for_request("/favicon.ico", timeout=10)
-    assert favicon.response is not None
+    assert favicon.response is not None or favicon.error  # Firefox may cancel it
     def answered_but_in_flight():
         return [r for r in driver._netwire._inflight.values() if r.response is not None]
 

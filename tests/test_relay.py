@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from conftest import chrome_options, wait_title
+from conftest import make_driver, wait_title
 from netwire._relay import _recv_exact, _splice
 
 
@@ -126,12 +126,8 @@ def bearer_proxy():
 
 
 def _driver(netwire_options=None, seleniumwire_options=None):
-    from netwire import webdriver
-
-    options = chrome_options()
-    options.add_argument("--proxy-bypass-list=<-loopback>")  # let Chrome proxy 127.0.0.1
-    return webdriver.Chrome(
-        options=options, seleniumwire_options=seleniumwire_options, netwire_options=netwire_options
+    return make_driver(
+        proxy_localhost=True, seleniumwire_options=seleniumwire_options, netwire_options=netwire_options
     )
 
 

@@ -116,29 +116,109 @@ class Storage:
             return found or None
 
 
-class Backend:
-    def __init__(self, debugger_address: str, config) -> None:
+class BaseBackend:
+    """What the Chrome and Firefox backends share: storage, filters, and the
+    bookkeeping of requests that are still loading."""
+
+    cdp: CDPConnection
+
+    def __init__(self, config) -> None:
         self.config = config
         self.storage = Storage(config.request_storage_max_size)
         self.request_interceptor: Callable | None = None
         self.response_interceptor: Callable | None = None
         self.scopes: list[str] = []
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="netwire")
-        self._sessions: dict[str, str] = {}  # session id -> target type
-        self._sessions_lock = threading.Lock()
-        # In-flight captured requests, by (session, Network requestId), and
+        # In-flight captured requests, by a key unique to each request, and
         # when their response arrived (monotonic seconds) once it has.
-        self._inflight: dict[tuple[str, str], Request] = {}
-        self._responded_at: dict[tuple[str, str], float] = {}
-        self._started_at: dict[tuple[str, str], float] = {}
+        self._inflight: dict[tuple, Request] = {}
+        self._responded_at: dict[tuple, float] = {}
+        self._started_at: dict[tuple, float] = {}
         self._counter = 0
         self._counter_lock = threading.Lock()
+
+    def refresh_interception(self) -> None:
+        raise NotImplementedError
+
+    def _load_body(self, request: Request, key: tuple) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        if self.config.relay is not None:
+            self.config.relay.close()
+        self.cdp.close()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _new_id(self) -> str:
+        with self._counter_lock:
+            self._counter += 1
+            return str(self._counter)
+
+    def _wanted(self, method: str, url: str) -> bool:
+        if not url.startswith(("http:", "https:", "ws:", "wss:")):
+            return False
+        if method in self.config.ignore_http_methods:
+            return False
+        host = url.split("/", 3)[2] if "//" in url else ""
+        if any(host == h or host.endswith("." + h) or host.split(":")[0] == h for h in self.config.exclude_hosts):
+            return False
+        if self.scopes and not any(re.search(scope, url) for scope in self.scopes):
+            return False
+        return True
+
+    def _submit(self, fn, *args) -> None:
+        try:
+            self._pool.submit(fn, *args)
+        except RuntimeError:
+            pass  # closed while an event or the sweep was still running
+
+    def _forget(self, key: tuple) -> Request | None:
+        self._responded_at.pop(key, None)
+        self._started_at.pop(key, None)
+        return self._inflight.pop(key, None)
+
+    # Chrome does not always report that a request finished: it never does for
+    # /favicon.ico, for one. Without this those requests would stay in flight
+    # for ever, and wait_for_request() on them would never return.
+    _FINISH_AFTER = 3.0  # seconds after its response
+    # Chrome also cancels a page's /favicon.ico request when the next page
+    # loads without reporting it, so requests with no response at all are
+    # dropped after two minutes.
+    _GIVE_UP_AFTER = 120.0  # seconds without any response
+
+    def _start_sweep(self) -> None:
+        threading.Thread(target=self._sweep, name="netwire-sweep", daemon=True).start()
+
+    def _sweep(self) -> None:
+        while not self.cdp.closed:
+            time.sleep(1.0)
+            now = time.monotonic()
+            for key, request in list(self._inflight.items()):
+                if request.url.startswith(("ws:", "wss:")):
+                    continue  # websockets stay open on purpose
+                responded = self._responded_at.get(key)
+                if responded is not None and now - responded > self._FINISH_AFTER:
+                    if self._forget(key) is not None:
+                        self._submit(self._load_body, request, key)
+                elif responded is None and now - self._started_at.get(key, now) > self._GIVE_UP_AFTER:
+                    if self._forget(key) is not None:
+                        request.error = "no response"
+                        self.storage.changed()
+
+
+class Backend(BaseBackend):
+    """Chrome and Edge, over the DevTools protocol."""
+
+    def __init__(self, debugger_address: str, config) -> None:
+        super().__init__(config)
+        self._sessions: dict[str, str] = {}  # session id -> target type
+        self._sessions_lock = threading.Lock()
 
         with urllib.request.urlopen(f"http://{debugger_address}/json/version", timeout=10) as reply:
             ws_url = json.load(reply)["webSocketDebuggerUrl"]
         self.cdp = CDPConnection(ws_url)
         self.cdp.add_listener(self._on_event)
-        threading.Thread(target=self._sweep, name="netwire-sweep", daemon=True).start()
+        self._start_sweep()
         self.cdp.send("Target.setDiscoverTargets", {"discover": True})
         self.cdp.send(
             "Target.setAutoAttach",
@@ -153,12 +233,6 @@ class Backend:
                     pass
 
     # ------------------------------------------------------------------ setup
-
-    def close(self) -> None:
-        if self.config.relay is not None:
-            self.config.relay.close()
-        self.cdp.close()
-        self._pool.shutdown(wait=False, cancel_futures=True)
 
     def _fetch_params(self) -> dict | None:
         """The Fetch.enable parameters needed right now, or None to leave Fetch off."""
@@ -230,23 +304,6 @@ class Backend:
             self._on_auth(params, session_id)
         elif not self.config.disable_capture and method.startswith("Network."):
             self._on_network(method, params, session_id)
-
-    def _new_id(self) -> str:
-        with self._counter_lock:
-            self._counter += 1
-            return str(self._counter)
-
-    def _wanted(self, method: str, url: str) -> bool:
-        if not url.startswith(("http:", "https:", "ws:", "wss:")):
-            return False
-        if method in self.config.ignore_http_methods:
-            return False
-        host = url.split("/", 3)[2] if "//" in url else ""
-        if any(host == h or host.endswith("." + h) or host.split(":")[0] == h for h in self.config.exclude_hosts):
-            return False
-        if self.scopes and not any(re.search(scope, url) for scope in self.scopes):
-            return False
-        return True
 
     def _on_network(self, method: str, params: dict, session_id: str) -> None:
         key = (session_id, params.get("requestId", ""))
@@ -342,42 +399,6 @@ class Backend:
                 )
         elif method == "Network.webSocketClosed":
             self._forget(key)
-
-    def _submit(self, fn, *args) -> None:
-        try:
-            self._pool.submit(fn, *args)
-        except RuntimeError:
-            pass  # closed while an event or the sweep was still running
-
-    def _forget(self, key: tuple[str, str]) -> Request | None:
-        self._responded_at.pop(key, None)
-        self._started_at.pop(key, None)
-        return self._inflight.pop(key, None)
-
-    # Chrome does not always report that a request finished: it never does for
-    # /favicon.ico, for one. Without this those requests would stay in flight
-    # for ever, and wait_for_request() on them would never return.
-    _FINISH_AFTER = 3.0  # seconds after its response
-    # Chrome also cancels a page's /favicon.ico request when the next page
-    # loads without reporting it, so requests with no response at all are
-    # dropped after two minutes.
-    _GIVE_UP_AFTER = 120.0  # seconds without any response
-
-    def _sweep(self) -> None:
-        while not self.cdp.closed:
-            time.sleep(1.0)
-            now = time.monotonic()
-            for key, request in list(self._inflight.items()):
-                if request.url.startswith(("ws:", "wss:")):
-                    continue  # websockets stay open on purpose
-                responded = self._responded_at.get(key)
-                if responded is not None and now - responded > self._FINISH_AFTER:
-                    if self._forget(key) is not None:
-                        self._submit(self._load_body, request, key)
-                elif responded is None and now - self._started_at.get(key, now) > self._GIVE_UP_AFTER:
-                    if self._forget(key) is not None:
-                        request.error = "no response"
-                        self.storage.changed()
 
     def _response_from(self, resp: dict) -> Response:
         return Response(

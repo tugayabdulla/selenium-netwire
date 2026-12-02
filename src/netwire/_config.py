@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import warnings
 from urllib.parse import unquote, urlsplit
@@ -35,8 +37,12 @@ _KNOWN = _NO_LONGER_NEEDED | {
 
 
 class Config:
-    def __init__(self, options: dict | None) -> None:
+    def __init__(self, options: dict | None, relay_for_logins: bool = False) -> None:
         options = dict(options or {})
+        # Firefox asks for a proxy login on its own background traffic before
+        # netwire is attached, with a prompt that blocks the browser, so there
+        # any proxy login goes through the relay.
+        self._relay_for_logins = relay_for_logins
         unknown = set(options) - _KNOWN
         if unknown:
             warnings.warn(f"netwire: unknown options ignored: {sorted(unknown)}", stacklevel=3)
@@ -85,7 +91,7 @@ class Config:
             warnings.warn("netwire: different http and https proxies are not supported; using the https one", stacklevel=4)
         parts = urlsplit(url)
         scheme = (parts.scheme or "http").lower()
-        if scheme.startswith("socks") and parts.username or proxy.get("custom_authorization"):
+        if (scheme.startswith("socks") or self._relay_for_logins) and parts.username or proxy.get("custom_authorization"):
             self.use_relay = True
         if self.use_relay:
             self.upstream = Upstream.from_url(url, proxy.get("custom_authorization"))
@@ -113,3 +119,50 @@ class Config:
             if self.proxy_bypass:
                 args.append(f"--proxy-bypass-list={self.proxy_bypass}")
         return args
+
+    def firefox_preferences(self) -> dict:
+        """The same proxy settings as Firefox preferences."""
+        if not self.proxy_server:
+            return {}
+        parts = urlsplit(self.proxy_server)
+        scheme, host = parts.scheme, parts.hostname or ""
+        port = parts.port or {"http": 80, "https": 443}.get(scheme, 1080)
+        bypass = [h.strip() for h in (self.proxy_bypass or "").replace(",", ";").split(";") if h.strip()]
+        # Like Chrome, Firefox never proxies localhost unless told to;
+        # "<-loopback>" is Chrome's way of telling it.
+        hijack_localhost = "<-loopback>" in bypass
+        bypass = [h for h in bypass if h != "<-loopback>"]
+        prefs: dict = {"network.proxy.allow_hijacking_localhost": True} if hijack_localhost else {}
+        if scheme == "https":
+            # Firefox only speaks TLS to a proxy when a PAC script says so.
+            hosts = json.dumps([h.lstrip("*").lstrip(".") for h in bypass])
+            pac = (
+                "function FindProxyForURL(url, host) {"
+                f" var bypass = {hosts};"
+                " for (var i = 0; i < bypass.length; i++)"
+                "  if (host == bypass[i] || dnsDomainIs(host, '.' + bypass[i])) return 'DIRECT';"
+                f" return 'HTTPS {host}:{port}'; }}"
+            )
+            prefs.update({
+                "network.proxy.type": 2,
+                "network.proxy.autoconfig_url": "data:application/x-ns-proxy-autoconfig;base64,"
+                + base64.b64encode(pac.encode()).decode(),
+            })
+            return prefs
+        prefs.update({"network.proxy.type": 1, "network.proxy.no_proxies_on": ", ".join(bypass)})
+        if scheme.startswith("socks"):
+            prefs.update({
+                "network.proxy.socks": host,
+                "network.proxy.socks_port": port,
+                "network.proxy.socks_version": 4 if scheme.startswith("socks4") else 5,
+                "network.proxy.socks_remote_dns": not scheme.startswith("socks4"),
+            })
+        else:
+            prefs.update({
+                "network.proxy.http": host,
+                "network.proxy.http_port": port,
+                "network.proxy.ssl": host,
+                "network.proxy.ssl_port": port,
+            })
+        return prefs
+

@@ -1,5 +1,8 @@
 """A small client for the browser's DevTools protocol (CDP).
 
+Firefox's WebDriver BiDi uses the same message shape (id, method, params),
+so the same client talks to both.
+
 netwire talks to the browser directly instead of through chromedriver.
 chromedriver runs one command at a time per session, so a request that is
 paused while ``driver.get()`` waits for the page could never be continued
@@ -92,7 +95,10 @@ class CDPConnection:
         if reply is None:
             raise CDPError(f"{method}: the DevTools connection closed")
         if "error" in reply:
-            raise CDPError(f"{method}: {reply['error'].get('message', reply['error'])}")
+            error = reply["error"]
+            if isinstance(error, dict):  # DevTools
+                raise CDPError(f"{method}: {error.get('message', error)}")
+            raise CDPError(f"{method}: {error}: {reply.get('message', '')}")  # WebDriver BiDi
         return reply.get("result", {})
 
     def close(self) -> None:

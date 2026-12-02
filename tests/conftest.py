@@ -31,6 +31,10 @@ fetch('/api/real').then(r => r.status + ':' + r.headers.get('x-mock') + ':' + ''
     "/frame": b"""<!doctype html><title>frame</title><iframe src="/api/framed"></iframe>""",
     "/popup": b"""<!doctype html><title>popup</title><a id="open" href="/api/popup-target" target="_blank">open</a>""",
     "/ws": b"""<!doctype html><title>ws</title>""",
+    "/status": b"""<!doctype html><title>start</title>
+<script>
+fetch('/api/data').then(r => document.title = 'status ' + r.status + ' ' + r.headers.get('x-seen'));
+</script>""",
 }
 
 PNG = base64.b64decode(
@@ -95,13 +99,45 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
+    def _authorized(self):
         want = "Basic " + base64.b64encode(b"user:p@ss").decode()
-        if self.headers.get("Proxy-Authorization") != want:
-            self.send_response(407)
-            self.send_header("Proxy-Authenticate", 'Basic realm="test"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if self.headers.get("Proxy-Authorization") == want:
+            return True
+        self.send_response(407)
+        self.send_header("Proxy-Authenticate", 'Basic realm="test"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_CONNECT(self):
+        """A tunnel, as netwire's relay asks for (Firefox sends proxy logins
+        through it)."""
+        import select
+
+        if not self._authorized():
+            return
+        ProxyHandler.seen.append("CONNECT " + self.path)
+        host, port = self.path.rsplit(":", 1)
+        upstream = socket.create_connection((host, int(port)))
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        sockets = [self.connection, upstream]
+        try:
+            while True:
+                ready, _, _ = select.select(sockets, [], [], 30)
+                if not ready:
+                    break
+                for sock in ready:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    (upstream if sock is self.connection else self.connection).sendall(data)
+        finally:
+            upstream.close()
+            self.close_connection = True
+
+    def do_GET(self):
+        if not self._authorized():
             return
         ProxyHandler.seen.append(self.path)
         headers = {k: v for k, v in self.headers.items() if k.lower() not in ("proxy-authorization", "proxy-connection", "host")}
@@ -148,11 +184,55 @@ def chrome_options():
     return options
 
 
-@pytest.fixture
-def driver():
+BROWSER = os.environ.get("NETWIRE_BROWSER", "chrome").lower()
+
+
+def firefox_options():
+    from selenium.webdriver import FirefoxOptions
+
+    options = FirefoxOptions()
+    options.add_argument("-headless")
+    if os.environ.get("FIREFOX_BINARY"):
+        options.binary_location = os.environ["FIREFOX_BINARY"]
+    return options
+
+
+def browser_options():
+    return firefox_options() if BROWSER == "firefox" else chrome_options()
+
+
+def make_driver(options=None, proxy_localhost=False, **kwargs):
+    """A netwire driver for the browser under test (NETWIRE_BROWSER).
+
+    ``proxy_localhost``: send 127.0.0.1 through the configured proxy too, which
+    both browsers skip by default.
+    """
     from netwire import webdriver
 
-    d = webdriver.Chrome(options=chrome_options())
+    options = options or browser_options()
+    if BROWSER == "firefox":
+        if proxy_localhost:
+            options.set_preference("network.proxy.allow_hijacking_localhost", True)
+        return webdriver.Firefox(options=options, **kwargs)
+    if proxy_localhost:
+        options.add_argument("--proxy-bypass-list=<-loopback>")
+    return webdriver.Chrome(options=options, **kwargs)
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        marker = item.get_closest_marker("chrome_only")
+        if marker and BROWSER != "chrome":
+            item.add_marker(pytest.mark.skip(reason=marker.args[0] if marker.args else "Chrome only"))
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "chrome_only(reason): needs the DevTools protocol")
+
+
+@pytest.fixture
+def driver():
+    d = make_driver()
     yield d
     d.quit()
 

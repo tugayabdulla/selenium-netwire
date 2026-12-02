@@ -1,6 +1,8 @@
 import json
 
-from conftest import Handler, ProxyHandler, chrome_options, wait_title
+import pytest
+
+from conftest import Handler, ProxyHandler, make_driver, wait_title
 
 
 def test_add_request_header(driver, server):
@@ -69,6 +71,7 @@ def test_create_response(driver, server):
     assert wait_title(driver, "200") == "200:1:mocked"
 
 
+@pytest.mark.chrome_only("Firefox cannot replace a response body in a response interceptor")
 def test_response_interceptor(driver, server):
     def interceptor(request, response):
         if request.path == "/api/data":
@@ -80,6 +83,17 @@ def test_response_interceptor(driver, server):
     assert wait_title(driver, "data") == "data 7"
 
 
+def test_response_interceptor_changes_status_and_headers(driver, server):
+    def interceptor(request, response):
+        if request.path == "/api/data":
+            response.headers["X-Seen"] = "yes"
+            response.status_code = 201
+
+    driver.response_interceptor = interceptor
+    driver.get(server + "/status")
+    assert wait_title(driver, "status") == "status 201 yes"
+
+
 def test_unset_interceptor(driver, server):
     driver.request_interceptor = lambda request: request.abort()
     del driver.request_interceptor
@@ -88,17 +102,15 @@ def test_unset_interceptor(driver, server):
 
 
 def test_proxy_with_username_and_password(server, auth_proxy):
-    from netwire import webdriver
-
-    options = chrome_options()
-    options.add_argument("--proxy-bypass-list=<-loopback>")  # let Chrome proxy 127.0.0.1
-    driver = webdriver.Chrome(
-        options=options,
+    driver = make_driver(
+        proxy_localhost=True,
         seleniumwire_options={"proxy": {"http": f"http://user:p%40ss@127.0.0.1:{auth_proxy}"}},
     )
     try:
         driver.get(server + "/")
         assert wait_title(driver, "data") == "data 42"
-        assert server + "/api/data?x=1&y=2" in ProxyHandler.seen
+        # Firefox goes through the relay, which tunnels with CONNECT.
+        host = server.split("//")[1]
+        assert server + "/api/data?x=1&y=2" in ProxyHandler.seen or "CONNECT " + host in ProxyHandler.seen
     finally:
         driver.quit()

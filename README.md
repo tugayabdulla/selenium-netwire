@@ -159,10 +159,40 @@ Through the relay, HTTP proxies are used with `CONNECT` for every site,
 | | Status |
 | --- | --- |
 | Chrome, Edge | supported |
-| Requests in iframes, new tabs and popups | captured |
-| Firefox | not yet |
+| Firefox | supported, with the differences below |
+| Requests in iframes, new tabs, popups and workers | captured |
 | Remote WebDriver and Selenium Grid | not yet |
 | selenium-wire's undetected-chromedriver integration | not yet |
+
+## Firefox
+
+```python
+from netwire import webdriver
+
+driver = webdriver.Firefox(seleniumwire_options={...})
+```
+
+Firefox no longer has the DevTools protocol, so netwire uses Firefox's
+WebDriver BiDi socket instead, the same way: its own connection, next to
+Selenium's. Capture, request bodies, request interceptors, `abort()`,
+`create_response()`, HAR and proxies (with logins, SOCKS and the relay) work
+as in Chrome. Firefox itself limits a few things (tested on Firefox 161):
+
+- **Response interceptors** can change the status and headers, but cannot
+  read or replace the body. Firefox pauses a response before its body arrives
+  and hangs if the response is replaced there. Reading `response.body` in a
+  response interceptor raises `NotImplementedError`. Bodies are still captured
+  in `driver.requests`, and `request.create_response()` still answers a
+  request without sending it.
+- **Changing a request's URL** in an interceptor is done with a `307`
+  redirect, because Firefox aborts a request whose URL is changed in place.
+  The page sees `response.redirected == true`, and `driver.requests` shows
+  the redirect.
+- **WebSocket messages** are not captured: WebDriver BiDi does not report them.
+- **`request.cert`** is always empty: WebDriver BiDi does not report certificates.
+- **Proxies with a login** always go through the relay. Firefox asks for the
+  login on its own background traffic before netwire is attached, with a
+  prompt that blocks the browser; through the relay it never sees the login.
 
 ## Tests
 
@@ -180,7 +210,8 @@ uv run pytest
 
 The tests start a real Chrome against local test servers and proxies.
 `CHROME_BINARY` picks the browser and `NETWIRE_NO_SANDBOX=1` adds
-`--no-sandbox` for containers.
+`--no-sandbox` for containers. `NETWIRE_BROWSER=firefox` runs the same tests
+in Firefox (`FIREFOX_BINARY` picks it); tests that need Chrome are skipped.
 
 ## License
 
