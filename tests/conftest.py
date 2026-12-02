@@ -27,6 +27,10 @@ fetch('/api/headers').then(r => r.json()).then(h => { window.seen = h; document.
 <script>
 fetch('/api/real').then(r => r.status + ':' + r.headers.get('x-mock') + ':' + '').then(s => fetch('/api/real').then(r => r.text()).then(t => document.title = s + t));
 </script>""",
+    "/rewrite": b"""<!doctype html><title>rewrite</title>
+<script>
+fetch('/api/before').then(r => r.text()).then(t => document.title = 'fetched ' + t);
+</script>""",
     "/image": b"""<!doctype html><title>image</title><img src="/pic.png" onerror="document.title='blocked'" onload="document.title='loaded'">""",
     "/frame": b"""<!doctype html><title>frame</title><iframe src="/api/framed"></iframe>""",
     "/popup": b"""<!doctype html><title>popup</title><a id="open" href="/api/popup-target" target="_blank">open</a>""",

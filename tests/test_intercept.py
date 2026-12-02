@@ -51,6 +51,40 @@ def test_change_post_body(driver, server):
     assert json.loads(wait_title(driver, "posted").removeprefix("posted ")) == {"a": 2}
 
 
+def test_change_url_of_fetch(driver, server):
+    def interceptor(request):
+        if request.path == "/api/before":
+            request.url = server + "/api/after"
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/rewrite")
+    assert wait_title(driver, "fetched ") == "fetched real /api/after"
+
+
+def test_change_url_to_another_origin(driver, server):
+    # 127.0.0.1 and localhost are different origins, so the page moves origin
+    other = server.replace("127.0.0.1", "localhost")
+
+    def interceptor(request):
+        if request.path == "/api/before":
+            request.url = other + "/api/after"
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/api/before")
+    assert driver.execute_script("return document.body.textContent") == "real /api/after"
+
+
+def test_change_url_of_post_keeps_body(driver, server):
+    def interceptor(request):
+        if request.path == "/api/echo":
+            request.url = server + "/api/echo2"
+
+    driver.request_interceptor = interceptor
+    driver.get(server + "/post")
+    assert json.loads(wait_title(driver, "posted").removeprefix("posted ")) == {"a": 1}
+    assert any(r[0] == "POST" and r[1] == "/api/echo2" for r in Handler.received)
+
+
 def test_abort(driver, server):
     def interceptor(request):
         if request.path.endswith(".png"):
