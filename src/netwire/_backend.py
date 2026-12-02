@@ -225,7 +225,7 @@ class Backend:
         elif session_id is None:
             return
         elif method == "Fetch.requestPaused":
-            self._pool.submit(self._on_paused, params, session_id)
+            self._submit(self._on_paused, params, session_id)
         elif method == "Fetch.authRequired":
             self._on_auth(params, session_id)
         elif not self.config.disable_capture and method.startswith("Network."):
@@ -275,7 +275,7 @@ class Backend:
             self._started_at[key] = time.monotonic()
             self.storage.add(request)
             if req.get("hasPostData") and not body:
-                self._pool.submit(self._load_post_data, request, key)
+                self._submit(self._load_post_data, request, key)
         elif method == "Network.requestWillBeSentExtraInfo":
             # The headers that actually went out, cookies included.
             request = self._inflight.get(key)
@@ -299,7 +299,7 @@ class Backend:
             request = self._forget(key)
             if request is not None:
                 if request.response is not None:
-                    self._pool.submit(self._load_body, request, key)
+                    self._submit(self._load_body, request, key)
                 else:
                     self.storage.changed()
         elif method == "Network.loadingFailed":
@@ -343,6 +343,12 @@ class Backend:
         elif method == "Network.webSocketClosed":
             self._forget(key)
 
+    def _submit(self, fn, *args) -> None:
+        try:
+            self._pool.submit(fn, *args)
+        except RuntimeError:
+            pass  # closed while an event or the sweep was still running
+
     def _forget(self, key: tuple[str, str]) -> Request | None:
         self._responded_at.pop(key, None)
         self._started_at.pop(key, None)
@@ -367,7 +373,7 @@ class Backend:
                 responded = self._responded_at.get(key)
                 if responded is not None and now - responded > self._FINISH_AFTER:
                     if self._forget(key) is not None:
-                        self._pool.submit(self._load_body, request, key)
+                        self._submit(self._load_body, request, key)
                 elif responded is None and now - self._started_at.get(key, now) > self._GIVE_UP_AFTER:
                     if self._forget(key) is not None:
                         request.error = "no response"
