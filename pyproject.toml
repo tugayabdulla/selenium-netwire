@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "selenium-netwire"
-version = "0.1.0"
+version = "0.1.1"
 description = "Capture and modify the browser's network traffic in Selenium. A maintained, drop-in successor to selenium-wire, built on the browser's DevTools protocol instead of a proxy."
 readme = "README.md"
 license = "MIT"
