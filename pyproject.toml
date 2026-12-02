@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "selenium-netwire"
-version = "0.1.1"
-description = "Capture and modify the browser's network traffic in Selenium. A maintained, drop-in successor to selenium-wire, built on the browser's DevTools protocol instead of a proxy."
+version = "0.2.0"
+description = "Capture and modify the browser's network traffic in Selenium. A maintained, drop-in successor to selenium-wire, built on the browser's own protocols (DevTools in Chrome and Edge, WebDriver BiDi in Firefox) instead of a proxy."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 authors = [{ name = "Tugay Abdullazade" }]
-keywords = ["selenium", "selenium-wire", "network", "intercept", "proxy", "scraping", "cdp", "devtools"]
+keywords = ["selenium", "selenium-wire", "network", "intercept", "proxy", "scraping", "cdp", "devtools", "firefox", "webdriver-bidi"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Framework :: Pytest",

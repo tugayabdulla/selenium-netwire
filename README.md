@@ -4,9 +4,10 @@ See and change the network traffic of a Selenium browser: requests, responses,
 bodies, websocket messages, and proxies with a username and password.
 
 It is a drop-in replacement for [selenium-wire](https://github.com/wkeeling/selenium-wire),
-which was archived in January 2024. Same API, but built on the browser's
-DevTools protocol instead of a man-in-the-middle proxy, so there are no
-certificates to install and nothing sits between the browser and the site.
+which was archived in January 2024. Same API, but built on the browser's own
+protocol (DevTools in Chrome and Edge, WebDriver BiDi in Firefox) instead of a
+man-in-the-middle proxy, so there are no certificates to install and nothing
+sits between the browser and the site.
 
 ```bash
 pip install selenium-netwire

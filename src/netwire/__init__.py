@@ -13,5 +13,5 @@ instead of a man-in-the-middle proxy::
 
 from .request import HTTPHeaders, Request, Response, WebSocketMessage
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 __all__ = ["HTTPHeaders", "Request", "Response", "WebSocketMessage", "__version__"]
