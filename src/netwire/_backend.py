@@ -213,6 +213,7 @@ class Backend(BaseBackend):
         super().__init__(config)
         self._sessions: dict[str, str] = {}  # session id -> target type
         self._sessions_lock = threading.Lock()
+        self._refused_headers: set[str] = set()
 
         with urllib.request.urlopen(f"http://{debugger_address}/json/version", timeout=10) as reply:
             ws_url = json.load(reply)["webSocketDebuggerUrl"]
@@ -511,7 +512,33 @@ class Backend(BaseBackend):
             changes["headers"] = _request_headers_to_cdp(request.headers)
         if request.body != before[3]:
             changes["postData"] = base64.b64encode(request.body).decode()
-        self.cdp.send("Fetch.continueRequest", changes, session_id, wait=False)
+        if len(changes) == 1:
+            self.cdp.send("Fetch.continueRequest", changes, session_id, wait=False)
+        else:
+            self._continue_changed(changes, session_id)
+
+    def _continue_changed(self, changes: dict, session_id: str) -> None:
+        """Continue a request with the interceptor's changes, waiting for the
+        answer: a refused command would otherwise leave the request paused.
+        Chrome refuses headers it sets itself (Host, TE, Upgrade, ...) with
+        "Unsafe header: <name>"; those are dropped and the rest sent."""
+        while True:
+            try:
+                self.cdp.send("Fetch.continueRequest", changes, session_id)
+                return
+            except CDPError as exc:
+                match = re.search(r"Unsafe header: (.+)$", str(exc))
+                headers = changes.get("headers", [])
+                refused = match and [h for h in headers if h["name"].lower() == match.group(1).strip().lower()]
+                if not refused:
+                    log.warning("netwire: %s; sending the request unchanged", exc)
+                    self.cdp.send("Fetch.continueRequest", {"requestId": changes["requestId"]}, session_id, wait=False)
+                    return
+                name = refused[0]["name"]
+                if name.lower() not in self._refused_headers:
+                    self._refused_headers.add(name.lower())
+                    log.warning("netwire: the browser does not let a request set the %s header; it is left out", name)
+                changes = {**changes, "headers": [h for h in headers if h not in refused]}
 
     def _handle_response_stage(self, params: dict, session_id: str) -> None:
         request_id = params["requestId"]

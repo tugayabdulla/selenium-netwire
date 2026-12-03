@@ -26,6 +26,20 @@ def test_replace_request_header(driver, server):
     assert driver.execute_script("return window.seen")["user-agent"] == "netwire-test"
 
 
+def test_header_the_browser_refuses_is_dropped(driver, server):
+    # selenium-wire sent any header; Chrome refuses to set some (Host, TE, ...)
+    def interceptor(request):
+        request.headers["Host"] = "example.com"
+        request.headers["TE"] = "trailers"
+        request.headers["X-Added"] = "yes"
+
+    driver.request_interceptor = interceptor
+    driver.set_page_load_timeout(10)
+    driver.get(server + "/headers")
+    wait_title(driver, "headers done")
+    assert driver.execute_script("return window.seen")["x-added"] == "yes"
+
+
 def test_change_query_params(driver, server):
     def interceptor(request):
         if request.path == "/api/data":
